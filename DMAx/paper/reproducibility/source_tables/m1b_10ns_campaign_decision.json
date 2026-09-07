@@ -1,0 +1,16 @@
+{
+  "standard_accepted_latest_checkpoint_branches": 44,
+  "standard_completed_prod_to10ns_branches": 16,
+  "standard_branches_stopped_at_an_earlier_checkpoint": 28,
+  "timeout_recovered_analysis_only_branches": 4,
+  "large_280K_observed_tau_ns_range": [
+    6.462638417693323,
+    8.797303477869718
+  ],
+  "large_280K_minimum_T_over_5_duration_ns_range": [
+    32.31319208846661,
+    43.98651738934859
+  ],
+  "automatic_20ns_submission_recommended": false,
+  "reason": "The recovered 280 K relaxation times require about 32-44 ns merely to meet tau <= T/5; a blanket 20 ns extension cannot resolve those branches and is inconsistent with the high-throughput objective."
+}

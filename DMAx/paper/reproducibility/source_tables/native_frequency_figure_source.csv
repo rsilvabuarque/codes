@@ -1,0 +1,22 @@
+study,frequency_Hz,observable_class
+Guney,2000000.0,mechanical
+Kwan et al.,10000000.0,mechanical
+Bloomfield et al.,500000.0,mechanical
+Bloomfield et al.,12000000.0,mechanical
+Ciocci Brazzano et al.,10.0,dielectric
+Ciocci Brazzano et al.,10000000.0,dielectric
+Kaszynska et al.,1.0,segmental mixed
+Kaszynska et al.,90000000.0,segmental mixed
+Jiang et al.,20.0,dielectric
+Jiang et al.,5000000.0,dielectric
+Kulek et al.,1000000.0,dielectric
+Kulek et al.,1000000000.0,dielectric
+Osaki,4000000000.0,dielectric
+Osaki,13000000000.0,dielectric
+Sato et al.,6000000000.0,mechanical
+Sato et al.,40000000000.0,mechanical
+Zhou et al.,10000000000.0,mechanical
+Mori et al.,200000000000.0,dielectric
+Mori et al.,6000000000000.0,dielectric
+DMAx submitted grid,10000000000.0,DMAx mechanical
+DMAx submitted grid,500000000000.0,DMAx mechanical

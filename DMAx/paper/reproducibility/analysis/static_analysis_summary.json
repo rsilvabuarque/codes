@@ -1,0 +1,58 @@
+{
+  "pvdf_peak_counts": [
+    {
+      "structure": "PVDF_100chains_10monomers",
+      "peak_status": "interior",
+      "count": 1
+    },
+    {
+      "structure": "PVDF_100chains_10monomers",
+      "peak_status": "upper_edge",
+      "count": 19
+    },
+    {
+      "structure": "PVDF_2chains_1600monomers",
+      "peak_status": "upper_edge",
+      "count": 20
+    }
+  ],
+  "pvdf_included_peak_count": 1,
+  "pdms_peak_counts": {
+    "failed_qc": 8,
+    "upper_edge": 12
+  },
+  "phase_degrees": {
+    "100 chains, 10 monomers/chain": 18.575203932801006,
+    "2 chains, 1600 monomers/chain": 20.041329450723936
+  },
+  "small_density": {
+    "architecture": "PVDF_100chains_10monomers",
+    "tg_K": 264.4241455992168,
+    "tg_C": -8.725854400783192,
+    "sse": 0.00026122894649171575,
+    "split_index": 24,
+    "break_grid_temperature_K": 261.227,
+    "low_branch_points": 24,
+    "high_branch_points": 16,
+    "low_slope_specific_volume_per_K": 0.00026498406905116974,
+    "high_slope_specific_volume_per_K": 0.0005782509252574328,
+    "low_r2": 0.9668430675933424,
+    "high_r2": 0.9407204548665724,
+    "breakpoint_interior": true,
+    "bootstrap_method": "within-temperature circular moving-block bootstrap of last 50% of trace",
+    "bootstrap_block_samples": 10,
+    "bootstrap_replicates": 2000,
+    "bootstrap_ci95_low_K": 259.28576343661257,
+    "bootstrap_ci95_high_K": 266.43654971174954,
+    "bootstrap_ci95_width_K": 7.150786275136966,
+    "fraction_bootstrap_tg_in_sampled_window": 1.0,
+    "median_tail_half_abs_relative_drift_pct": 0.15067360314282555,
+    "max_tail_half_abs_relative_drift_pct": 0.5895117427551435,
+    "accept_ci_width_lt_25K": true,
+    "accept_both_branches_supported": true,
+    "accept_breakpoint_interior": true,
+    "accepted_density_anchor": true
+  },
+  "tensor_rows": 80,
+  "density_bootstrap_rows": 2000
+}

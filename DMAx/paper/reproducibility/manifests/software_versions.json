@@ -1,0 +1,15 @@
+{
+  "generated_utc": "2026-08-25T17:08:29.674016+00:00",
+  "platform": "Linux-6.4.0-150600.23.125_15.0.27-cray_shasta_c-x86_64-with-glibc2.38",
+  "python": "3.12.2",
+  "numpy": "2.3.4",
+  "pandas": "2.2.3",
+  "scipy": "1.15.3",
+  "matplotlib": "3.10.3",
+  "MDAnalysis": "2.10.0",
+  "LAMMPS_local": "Large-scale Atomic/Molecular Massively Parallel Simulator - 29 Aug 2024",
+  "simulation_container": "docker:nersc/lammps_lite:25.04",
+  "document_render_container": "docker:gotenberg/gotenberg:8 (LibreOffice 26.2.5.2)",
+  "CPU_account": "m5397",
+  "GPU_account_if_needed": "m5397_g"
+}

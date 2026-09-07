@@ -1,0 +1,77 @@
+project_name: PVDF_2x1600_20260824_density_tg_inflection
+
+polymer:
+  name: PVDF_2x1600
+  smiles: "C(C(F)(F)[*])[*]"
+  monomers_per_chain: 1600
+  chains: 2
+  conformers: 1
+  cyclic: false
+  initial_density_g_cm3: 1.20
+  structure_method: existing_data
+  existing_data_file: /global/cfs/cdirs/m5056/rsb/2026/DMAx/DMAx2_full_runs/PVDF_small_structure_large_structure_master_curve_high_temperature/12_tension_npt_high_temperature_master_curve_10GHz_500GHz_large_structure/equilibrated/data.PVDF_larger_1600x2.oplsaa
+
+forcefield:
+  provider: existing_lammps_data
+  forcefield: oplsaa
+  neutralize: true
+  pair_style: "lj/cut/coul/long 10.0"
+  bond_style: harmonic
+  angle_style: harmonic
+  dihedral_style: opls
+  improper_style: none
+  kspace_style: "pppm 1.0e-5"
+  pair_modify: "mix geometric"
+  special_bonds: "lj/coul 0.0 0.0 0.5"
+
+production:
+  frequency_ghz: 25.0
+  strains: [0.08]
+  cycles: 10
+  discard_cycles: 2
+  timestep_fs: 0.5
+  temperature_k: 300.0
+  tdamp_fs: 100.0
+  pdamp_fs: 120000.0
+  output_every: 200
+  modes:
+    - shear_sllod_remapv
+  legacy_modes: []
+  recommended_signal: sxy_vir_MPa
+
+convergence:
+  min_r2: 0.70
+  min_snr: 2.0
+  max_harmonic_ratio: 0.20
+  max_drift_fraction_per_cycle: 0.05
+  preferred_strain_window: [0.02, 0.08]
+  cycle_counts: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+  cycle_r2_tolerance: 0.01
+  cycle_modulus_tolerance: 0.05
+  cycle_consecutive_windows: 1
+  minimum_cycles: 2
+
+glass_transition:
+  enabled: true
+  temperatures_k: []
+  expected_tg_k: 238.15
+  default_reference_polymer: PVDF
+  temperature_window_k: 200.0
+  temperature_points: 40
+  min_temperature_k: 1.0
+  max_temperature_k: null
+  temperature_equilibration_steps: 100000
+  pressure_atm: 1.0
+  include_legacy_modes: false
+  method: density_piecewise
+  comparison_methods:
+    - density_piecewise
+  observable: specific_volume
+  tan_delta_frequency_ghz: 25.0
+  tan_delta_signal: sxy_vir_MPa
+  tan_delta_parser: lockin
+  smoothing_window: 5
+  density_equilibration_steps: 500000
+  density_sampling_steps: 250000
+  density_output_every: 1000
+  density_pdamp_fs: 5000.0

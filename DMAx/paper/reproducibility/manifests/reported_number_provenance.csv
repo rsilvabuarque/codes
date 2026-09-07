@@ -1,0 +1,25 @@
+claim_id,reported_quantity,reported_value,unit,primary_source,derivation_or_location,status
+systems_small,small-system composition and size,100 chains x 10 monomers; 6200 atoms,count,simulations/equilibrium_relaxation/source_data/PVDF_100chains_10monomers.data,LAMMPS data-file atom and molecule topology; simulation_manifest.csv,verified
+systems_large,large-system composition and size,2 chains x 1600 monomers; 19216 atoms,count,simulations/equilibrium_relaxation/source_data/PVDF_2chains_1600monomers.data,LAMMPS data-file atom and molecule topology; simulation_manifest.csv,verified
+peak_audit,PVDF sampled maxima,39 upper-edge; 1 interior,count,source_tables/table_s1_pvdf_peak_status.csv,peak_status counts from submitted 10-500 GHz data,verified
+anchor_slope_small,anchor input-output slope small,0.937288,dimensionless,source_tables/anchor_sensitivity.csv,Tg+50 K and f=1/tau rows; linear fit,verified
+anchor_slope_large,anchor input-output slope large,0.905027,dimensionless,source_tables/anchor_sensitivity.csv,Tg+50 K and f=1/tau rows; linear fit,verified
+anchor_shift,output shift for 40 C input span,37.49 and 36.20,degC,source_tables/anchor_sensitivity.csv,Tg+50 K and f=1/tau output span; described as about +/-18-19 C,verified
+phase_small,25 GHz phase small,18.5752 +/- 0.3680,degree,source_tables/room_temperature_25ghz_phase.csv,arctan(M''/M') at 297.124 K with M'>0; propagated SEM n=5,verified
+phase_large,25 GHz phase large,20.0413 +/- 0.6252,degree,source_tables/room_temperature_25ghz_phase.csv,arctan(M''/M') at 297.124 K with M'>0; propagated SEM n=5,verified
+density_small,small-system density breakpoint,264.424 K (-8.726 C),K,source_tables/table_s3_density_breakpoint_summary.csv,piecewise specific-volume regression,verified
+density_small_ci,small-system density breakpoint 95% CI,259.286-266.437,K,source_tables/small_density_breakpoint_bootstrap_replicates.csv,2000-replicate within-temperature moving-block bootstrap,verified
+modulus_ranges,submitted constrained-longitudinal M-prime ranges,0.93-3.27 and 0.74-2.56,GPa,source_tables/figure_2_constrained_longitudinal_modulus_grid.csv,minimum and maximum by primary system,verified
+tensor_conversion,M D G K and isotropic E values,80 rows,MPa,source_tables/complex_modulus_tensor_reanalysis.csv,G*=D*/2; K*=M*-4G*/3; E*=9K*G*/(3K*+G*),verified
+structure_factor,backbone structure-factor peak,1.18,inverse_A,source_tables/backbone_q_selection.csv,principal peak of backbone-carbon S(q) averaged over three independent 450 K NPT parent structures and 128 directions per structure for both systems,verified_compute
+wlf_constants,WLF constants at Tg and Tg+50 K,17.44/51.6 and 8.86/101.6,dimensionless_and_K,https://doi.org/10.1021/ja01619a008,original Williams-Landel-Ferry convention,verified
+bls_solid,Sato semicrystalline alpha-PVDF longitudinal modulus,11.69,GPa,source_tables/table_s2_native_frequency_literature.csv,rho*cL^2 from 1900 kg/m3 and 2480 m/s; DOI 10.1021/nn100519h,verified
+bls_melt,Sato molten-PVDF longitudinal modulus,2.22,GPa,source_tables/table_s2_native_frequency_literature.csv,rho*cL^2 from 1490 kg/m3 and 1220 m/s; DOI 10.1021/nn100519h,verified
+pdms_anchor,PDMS experiment-anchored consistency checks,-129.1 and -135.4,degC,for_chat_gpt/revision_vF/final_revision_figure_s4_pdms_wlf_summary_used.csv,legacy anchored WLF output reproduced in SI only,verified
+pdms_peak_audit,PDMS peak classification,12 upper-edge; 8 failed-QC,count,source_tables/pdms_peak_status.csv,status count from existing PDMS sweep,verified
+s1_equilibrated_densities,Supplementary Figure S1 final NVT densities,PVDF 1.453; PDMS OPLS-AA 0.993; PDMS HUANG 0.901; PDMS DREIDING 1.045,g_cm3,source_tables/figure_s1_equilibrated_densities.csv,previously submitted S1 values with corrected PVDF 10-chain x 100-monomer label,verified
+equilibration_durations,primary equilibration stages,40; 100; 150; 150; 500; 100,ps,DMAx2_full_runs/PVDF_10x100_20260516/03_lammps_equilibration/in.PVDF_10x100_dmax2_equil,LAMMPS step counts multiplied by 0.5 fs,verified
+relaxation_protocol,parents branches and adaptive production,3 parents/system; 280-420 K in 20 K steps; 2/5/10/20 ns,mixed,simulations/equilibrium_relaxation/simulation_manifest.csv,generated preregistered simulation manifest,verified_input
+large_density_protocol,temperature grid and run length,40 points 138.15-338.15 K; 500000+250000 steps,mixed,simulations/PVDF_2x1600_density_inflection/temperature_grid.csv,generated LAMMPS inputs at 0.5 fs,verified_input
+large_density_result,large-system density breakpoint and confidence interval,354.555 K (81.405 C); 95% CI 248.574-358.340 K; not accepted,K,source_tables/table_s3_density_breakpoint_summary.csv,filled only after all 40 tasks pass the stationarity audit,verified_compute
+independent_relaxation,M1(b) VFT feasibility assessment (not a Tg result),small: not used for Tg claim (7 resolved temperatures; 2.321 decades; LOTO range 46.362 K); large: not used for Tg claim (5 resolved temperatures; 1.387 decades; LOTO range 32.858 K),K,source_tables/m1b_10ns_vft_decision.csv,response-only feasibility record; no VFT-derived Tg reported,documented_non_claim

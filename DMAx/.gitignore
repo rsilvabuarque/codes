@@ -1,0 +1,31 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+build/
+dist/
+
+# Local simulation products
+raw/
+plots/
+*.lammpstrj
+*.lammps.log
+*.restart
+*.data
+dma_summary.csv
+dma_strain_recommendations.csv
+dma_cycle_convergence.csv
+dma_cycle_recommendations.csv
+dma_parser_stability.csv
+glass_transition_tandelta_input.csv
+glass_transition_tandelta_fit.csv
+glass_transition_density_fit.csv
+glass_transition_fit.csv
+master_curve.csv
+master_curve_backend_summary.csv
+master_curve_shift_parameters.csv
+
+# Superseded pre-final renderings are retained locally but not versioned.
+paper/03_second_revision_final/rendered_pdfs/*WORKING*
