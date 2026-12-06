@@ -57,12 +57,20 @@ def main(argv=None):
     external.add_argument('--frequency', type=float, required=True)
     external.add_argument('--strain', type=float, required=True)
     external.add_argument('--velocity-seed', type=int, required=True)
+    external.add_argument('--cycles', type=int, help='Complete drive cycles; otherwise use the study duration.')
     external.add_argument('--output', type=Path, required=True)
     build=sub.add_parser('build',help='Generate independent starting packings, not equilibrated structures.')
     build.add_argument('study',type=Path);build.add_argument('--packing',type=int);build.add_argument('--packmol',default='packmol')
-    plan=sub.add_parser('plan',help='Write hot/target conditioning and mechanical LAMMPS inputs without execution.')
-    plan.add_argument('study',type=Path);plan.add_argument('--workdir',type=Path);plan.add_argument('--amplitude-screen',action='store_true')
-    plan.add_argument('--screen-frequencies',type=float,nargs='+',default=[25.])
+    plan=sub.add_parser('plan',help='Write preparation and runtime, amplitude or production inputs without execution.')
+    plan.add_argument('study',type=Path);plan.add_argument('--workdir',type=Path)
+    stage=plan.add_mutually_exclusive_group()
+    stage.add_argument('--runtime-screen',dest='stage',action='store_const',const='runtime_screen',help='Initial 1%% runtime screen; default for a new study.')
+    stage.add_argument('--amplitude-screen',dest='stage',action='store_const',const='amplitude_screen')
+    stage.add_argument('--production',dest='stage',action='store_const',const='production')
+    plan.add_argument('--screen-frequencies',type=float,nargs='+',help='Screen drive frequencies in GHz; default 25.')
+    plan.add_argument('--cycles',type=int,help='Chosen number of complete drive cycles.')
+    plan.add_argument('--strain',type=float,help='Chosen engineering strain amplitude as a fraction for production.')
+    plan.add_argument('--reuse-preparation',type=Path,help='Existing runs directory holding completed preparation stages.')
     run=sub.add_parser('run',help='Execute generated inputs using an explicit executable/MPI argument list.')
     run.add_argument('plan',type=Path);run.add_argument('--command-json',required=True);run.add_argument('--resume',action='store_true')
     run.add_argument('--workers',type=int,default=1);run.add_argument('--worker-logical-cpus',type=int)
@@ -71,6 +79,9 @@ def main(argv=None):
     analyze.add_argument('--operator',choices=['total','virial'],default='total');analyze.add_argument('--output',type=Path,required=True)
     analyze.add_argument('--case-json',type=Path);analyze.add_argument('--start-ps',type=float);analyze.add_argument('--discard-cycles',type=int,default=0)
     analyze.add_argument('--block-ps',type=float,default=200.);analyze.add_argument('--precision-targets');analyze.add_argument('--consistency-targets')
+    amp_summary=sub.add_parser('amplitude-summary',help='Rank matched amplitude-screen responses by relative noise and distortion.')
+    amp_summary.add_argument('responses',type=Path,nargs='+',help='Response JSON files emitted by dmax analyze with case metadata.')
+    amp_summary.add_argument('--output',type=Path,required=True)
     aggregate=sub.add_parser('aggregate',help='Sample uncertainty across distinct independent packings, preserving each value.')
     aggregate.add_argument('responses',type=Path,nargs='+');aggregate.add_argument('--output',type=Path,required=True)
     prep=sub.add_parser('assess-preparation',help='Stage-specific density/energy/backbone diagnostics; no universal equilibrium certificate.')
@@ -132,7 +143,10 @@ def main(argv=None):
         print(parameterize_coordinates(args.coordinates, args.foyer_xml, args.output,
                                       args.format, args.bonds, args.box))
     elif args.command == 'write-external-measurement':
-        print(write_external_measurement(args.prepared_data, args.interaction_input, load_study(args.study),
+        c=load_study(args.study)
+        if args.cycles is not None:
+            c['measurement']['runtime'].update(policy='fixed_cycles',cycles=args.cycles)
+        print(write_external_measurement(args.prepared_data, args.interaction_input, c,
                                          args.temperature, args.frequency, args.strain, args.velocity_seed, args.output))
     elif args.command=='build':
         c=load_study(args.study);packings=[args.packing] if args.packing else range(1,c['packings']+1)
@@ -141,10 +155,9 @@ def main(argv=None):
             result=build_packing(c,output,packing,args.packmol);print(json.dumps(result,indent=2))
     elif args.command=='plan':
         c=load_study(args.study)
-        if args.amplitude_screen:
-            c['measurement']['strain_amplitudes']=c['measurement']['amplitude_screen']
-            c['measurement']['frequencies_GHz']=args.screen_frequencies
-        print(write_plan(c,args.workdir or args.study.resolve().parent/'runs'))
+        print(write_plan(c,args.workdir or args.study.resolve().parent/'runs',stage=args.stage,cycles=args.cycles,
+                         strain=args.strain,screen_frequencies=args.screen_frequencies,
+                         reuse_preparation=args.reuse_preparation,structures=args.study.resolve().parent/'structures'))
     elif args.command=='run':
         from .execution import execute_plan,execute_parallel_plan
         if args.workers>1:
@@ -157,6 +170,9 @@ def main(argv=None):
         result=analyze_trace(args.trace,args.frequency,args.output,args.operator,args.start_ps,args.discard_cycles,
                              args.block_ps,_json_arg(args.precision_targets),_json_arg(args.consistency_targets),metadata)
         print(json.dumps(result,indent=2))
+    elif args.command=='amplitude-summary':
+        from .qualification import amplitude_summary
+        print(amplitude_summary(args.responses,args.output))
     elif args.command=='aggregate':print(aggregate_responses(args.responses,args.output))
     elif args.command=='assess-preparation':
         from .preparation import assess_preparation

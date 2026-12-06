@@ -8,11 +8,13 @@ from __future__ import annotations
 import json
 import math
 from pathlib import Path
+import re
 
 import numpy as np
 import pandas as pd
 
 from ..analysis.fourier import periodic_window, project_periodic_response
+from .build import sha
 
 
 def read_trace(path):
@@ -124,10 +126,54 @@ def temporal_diagnostics(cycle_coefficients,frequency_GHz,block_ps=200.,draws=20
                     consistency_ok &= clo[j]>=-allowed and chi[j]<=allowed
         row.update(precision_targets_met=bool(precision_ok),late_window_consistency_targets_met=bool(consistency_ok),
                    accepted=bool(count>=minimum_blocks and precision_ok and consistency_ok))
+        row['joint_relative_reach']=max(row[name+'_CI_relative_reach'] for name in METRICS[:3]) if all(
+            np.isfinite(row[name+'_CI_relative_reach']) for name in METRICS[:3]) else np.nan
         row['status']='finite_window_targets_met' if row['accepted'] else ('insufficient_temporal_blocks' if count<minimum_blocks else
                        'explicit_targets_required' if precision_targets is None or consistency_targets is None else 'extend_or_report_finite_record_limit')
         rows.append(row)
     return pd.DataFrame(rows)
+
+
+def _relative_spectral_noise(stress, cycles, first_harmonic):
+    """RMS of nonharmonic FFT amplitudes in five bins either side of H1."""
+    if first_harmonic <= 0:
+        return np.nan, 0
+    bins = np.arange(max(1, cycles-5), min(len(stress)//2, cycles+6))
+    bins = bins[bins % cycles != 0]
+    if not len(bins):
+        return np.nan, 0
+    amplitudes = 2 * np.abs(np.fft.rfft(stress-stress.mean())[bins]) / len(stress)
+    return float(np.sqrt(np.mean(amplitudes**2))/first_harmonic), len(bins)
+
+
+def _runtime_cost(trace, metadata):
+    """Read LAMMPS run-loop timing separately from launcher wall time."""
+    trace=Path(trace)
+    dt_fs=metadata.get('timestep_fs')
+    planned_ps=metadata.get('duration_ps')
+    driver=trace.with_name('driver.log')
+    receipt=trace.with_name('execution.json')
+    result=dict(timing_scope='same simulation and hardware; run-loop rate excludes initialization and scheduler wait')
+    if receipt.is_file():
+        execution=json.loads(receipt.read_text())
+        result.update(execution_status=execution.get('status'), launcher_elapsed_s=execution.get('elapsed_seconds'),
+                      launcher_command=execution.get('command'), allocation_host=execution.get('host'),
+                      execution_receipt_sha256=sha(receipt))
+    if not dt_fs or not planned_ps or not driver.is_file():
+        return result
+    expected_steps=round((planned_ps*1000)/dt_fs)
+    if metadata.get('start_step') and metadata.get('stop_step'):
+        expected_steps=metadata['stop_step']-metadata['start_step']
+    with driver.open() as log:
+        for line in log:
+            timing=re.match(r'Loop time of ([\d.eE+-]+) on (\d+) procs for (\d+) steps with (\d+) atoms',line)
+            if timing and int(timing[3])==expected_steps and float(timing[1])>0:
+                seconds=float(timing[1]);ranks,steps,atoms=map(int,timing.groups()[1:])
+                simulated_ns=steps*dt_fs/1e6
+                result.update(loop_seconds=seconds, mpi_ranks=ranks, steps=steps, atoms=atoms,
+                              simulated_ns=simulated_ns, steps_per_s=steps/seconds, ns_per_day=simulated_ns*86400/seconds,
+                              hours_per_simulated_ns=seconds/(3600*simulated_ns),driver_log_sha256=sha(driver))
+    return result
 
 
 def analyze_trace(path,frequency_GHz,output,operator='total',start_ps=None,discard_cycles=0,block_ps=200.,
@@ -135,6 +181,7 @@ def analyze_trace(path,frequency_GHz,output,operator='total',start_ps=None,disca
     output=Path(output)
     if output.exists():raise FileExistsError('Analysis results require a new output directory.')
     d=read_trace(path)
+    trace_start=d.t_ps.iloc[0]
     if start_ps is not None:d=d.loc[d.t_ps>=start_ps-1e-10].copy()
     label='tot' if operator=='total' else 'vir'
     signal=label+'_zz'
@@ -156,6 +203,12 @@ def analyze_trace(path,frequency_GHz,output,operator='total',start_ps=None,disca
     for name in METRICS:cycle_table[name+'_change_after_cycle']=cycle_table[name].diff()
     diagnostics=temporal_diagnostics(per_cycle,frequency_GHz,block_ps,
                                     precision_targets=precision_targets,consistency_targets=consistency_targets)
+    if metadata and 'frequency_GHz' in metadata and not math.isclose(metadata['frequency_GHz'],frequency_GHz):
+        raise ValueError('Analysis drive frequency does not match the case metadata.')
+    cost=_runtime_cost(path,metadata or {})
+    if 'hours_per_simulated_ns' in cost:
+        # Include the discarded startup in estimates for a fresh driven history.
+        diagnostics['projected_loop_wall_s']=(diagnostics.elapsed_ps+t[0]-trace_start)*3.6*cost['hours_per_simulated_ns']
     M=complex(fit.storage_modulus_MPa,fit.loss_modulus_MPa);tensor=None;tensor_error=None
     if {label+'_xx',label+'_yy'}.issubset(used):
         dev=used[canonical].to_numpy()-.5*(used[label+'_xx'].to_numpy()+used[label+'_yy'].to_numpy())
@@ -167,8 +220,11 @@ def analyze_trace(path,frequency_GHz,output,operator='total',start_ps=None,disca
     cycle_table.to_csv(output/'cumulative_cycles.csv',index=False)
     diagnostics.to_csv(output/'runtime_diagnostics.csv',index=False)
     pd.DataFrame(per_cycle,columns=['strain_sin','strain_cos','stress_sin_MPa','stress_cos_MPa']).to_csv(output/'cycle_coefficients.csv',index=False)
-    result=dict(fit.as_dict(),operator=operator,frequency_GHz=frequency_GHz,
+    h1=np.hypot(spectrum.iloc[0].stress_sin_MPa,spectrum.iloc[0].stress_cos_MPa)
+    noise,noise_bins=_relative_spectral_noise(s,cycles,h1)
+    result=dict(fit.as_dict(),operator=operator,frequency_GHz=frequency_GHz,retained_start_ps=float(t[0]),
                 mean_stress_MPa=float(s.mean()),harmonic_distortion_2to5=float(np.sqrt(sum(float(v)**2 for v in spectrum.loc[spectrum.harmonic.gt(1),'harmonic_over_first']))),
+                relative_spectral_noise=noise,relative_spectral_noise_bins=noise_bins,runtime_cost=cost,
                 physical_linearity_established=False,physical_equilibrium_established=False,
                 metadata=metadata or {},uncertainty_scope='conditional temporal blocks; independent packings remain separate')
     if tensor is not None:
@@ -181,7 +237,6 @@ def analyze_trace(path,frequency_GHz,output,operator='total',start_ps=None,disca
         result.update(reference_density_g_cm3=rho0,acoustic_candidates={k:float(v) if k!='interpretation' else v for k,v in ac.items()})
     result=_json_safe(result)
     (output/'response.json').write_text(json.dumps(result,indent=2,allow_nan=False)+'\n')
-    from .build import sha
     manifest=dict(source=str(Path(path).resolve()),source_sha256=sha(path),operator=operator,
                   frequency_GHz=frequency_GHz,start_ps=start_ps,discard_cycles=discard_cycles,
                   complete_cycles=cycles,sampling_policy='complete uniformly sampled half-open cycles, actual measured strain',

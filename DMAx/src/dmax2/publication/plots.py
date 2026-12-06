@@ -24,6 +24,25 @@ def plot_analysis(directory):
     axes[0,0].legend(fontsize=7)
     fig.suptitle(f"{value['frequency_GHz']:g} GHz; {value['operator']} stress; fixed-lateral M₁*\nFinite-amplitude/finite-age response; point harmonic magnitudes do not prove linearity",fontsize=10)
     fig.savefig(output);fig.savefig(output.with_suffix('.png'),dpi=180);plt.close(fig)
+    if 'joint_relative_reach' in runtime:
+        fig,axes=plt.subplots(1,2,figsize=(10,4),constrained_layout=True)
+        axes[0].plot(runtime.cycles,100*runtime.joint_relative_reach,'k-o',label='Largest of the three reaches')
+        for name,label in [('storage_MPa','M′'),('loss_MPa','M″'),('tan_delta','tan δ')]:
+            axes[0].plot(runtime.cycles,100*runtime[name+'_CI_relative_reach'],'-o',label=label)
+            scale=runtime[name].abs().where(runtime[name].abs()>1e-12)
+            axes[1].plot(runtime.cycles,100*runtime[name+'_late_minus_early']/scale,'-o',label=label)
+        axes[1].axhline(0,color='.5',linewidth=.7)
+        for ax,label in zip(axes,['Relative Conditional 95% Interval Reach (%)','Late Minus Early (% of Cumulative Value)']):
+            ax.set(xlabel='Retained Complete Drive Cycles',ylabel=label)
+            ax.legend(fontsize=8);ax.grid(alpha=.2)
+        if 'projected_loop_wall_s' in runtime:
+            wall_h=runtime.projected_loop_wall_s/3600
+            slope=(wall_h.iloc[-1]-wall_h.iloc[0])/(runtime.cycles.iloc[-1]-runtime.cycles.iloc[0]) if len(runtime)>1 else 0
+            if slope>0:
+                intercept=wall_h.iloc[0]-slope*runtime.cycles.iloc[0]
+                top=axes[0].secondary_xaxis('top',functions=(lambda x: slope*x+intercept,lambda h: (h-intercept)/slope))
+                top.set_xlabel('Estimated Run-Loop Wall Time (h)')
+        fig.savefig(d/'runtime_precision.pdf');fig.savefig(d/'runtime_precision.png',dpi=180);plt.close(fig)
     return output
 
 

@@ -45,11 +45,12 @@ def study(polymer=None,smiles=None,monomer_file=None,repeats=None,chains=None,pa
             policy='fixed_duration_with_diagnostics',equilibrium_established=False,
             adaptive_extension_ps=500.,maximum_adaptive_extensions=4,stopping_targets=None),
         measurement=dict(temperatures_K=[300.,400.],frequencies_GHz=[10.,25.,50.,100.,250.,500.],
-            strain_amplitudes=[.02],candidate_amplitude=.02,amplitude_qualification_required=True,
+            strain_amplitudes=[.01],candidate_amplitude=.01,amplitude_qualification_required=True,
             amplitude_screen=[.0025,.005,.01,.015,.02,.04,.06],timestep_fs=.5,logging_fs=2.,
             thermostat_damping_fs=100.,thermostat_chain=3,mode='axial_fixed',stress_operator='total',
             harmonics=[1,2,3,4,5],startup_discard_cycles=0,
-            runtime=dict(policy='bounded_adaptive',initial_minimum_cycles=15,initial_minimum_ps=400.,
+            qualification=dict(runtime_amplitude=.01,reference_frequencies_GHz=[25.]),
+            runtime=dict(policy='fixed_cycles',cycles=50,
                          extension_ps=200.,maximum_ps=2400.,block_ps=200.,minimum_blocks=6,
                          precision_targets=None,temporal_consistency_targets=None),
             physical_linearity_established=False),
@@ -74,7 +75,7 @@ def load_study(path):
     if m['mode']!='axial_fixed' or m['harmonics']!=[1,2,3,4,5]:
         raise ValueError('The publication CLI implements fixed-lateral axial H1–H5; other archived modes use the explicit legacy API.')
     if p.get('neighbor_check','yes') not in ('yes','no'):raise ValueError('Explicit yes/no neighbor policy required.')
-    if m['runtime']['policy'] not in ('bounded_adaptive','fixed_duration'):raise ValueError('Unknown finite-runtime policy.')
+    if m['runtime']['policy'] not in ('bounded_adaptive','fixed_duration','fixed_cycles'):raise ValueError('Unknown finite-runtime policy.')
     if not math.isclose(m['timestep_fs'],p['timestep_fs'],rel_tol=0,abs_tol=1e-12):
         raise ValueError('This generator requires one consistent preparation/measurement timestep.')
     if any(not math.isfinite(x) or x<=0 for x in m['temperatures_K']+m['frequencies_GHz']):
@@ -86,7 +87,7 @@ def paper_grid_study(polymer,architecture='intermediate',seed=20261113):
     """Statistical replay preset; source tables preserve the actual measured grid.
 
     New coordinates do not recreate archived binary checkpoints or exceptional
-    neighbor-control ancestry. Do not relabel archival 1% data as the 2% candidate.
+    neighbor-control ancestry. Its duration and retained window are archival.
     """
     choices={'PVDF':{'short':(10,200),'intermediate':(100,20),'long':(400,5)},
              'PDMS':{'short':(10,100),'intermediate':(30,40),'long':(100,12)}}
@@ -94,7 +95,9 @@ def paper_grid_study(polymer,architecture='intermediate',seed=20261113):
     repeats,chains=choices[polymer][architecture];c=study(polymer,repeats=repeats,chains=chains,seed=seed)
     c['measurement'].update(temperatures_K=[338.15,377.,400.,453.15] if polymer=='PVDF' else [175.,225.,250.,345.],
                             strain_amplitudes=[.01],candidate_amplitude=.01,recommended_analysis_start_ps=400.)
-    c['measurement']['runtime'].update(policy='fixed_duration',maximum_ps=2400.)
+    del c['measurement']['qualification']
+    c['measurement']['runtime'].pop('cycles')
+    c['measurement']['runtime'].update(policy='fixed_duration',maximum_ps=2400.,initial_minimum_cycles=15,initial_minimum_ps=400.)
     c['reproduction']=dict(route='new independently generated MD realization of the paper protocol; not bitwise checkpoint replay',
         measured_source='paper_data/sources/papergrid_complex432.csv',
         source_table_sha256=sha(Path(__file__).parent/'paper_data/sources/papergrid_complex432.csv'),
@@ -188,6 +191,17 @@ def duration_for_cycles(frequency,minimum_cycles=15,minimum_ps=400.):
     return cycles,cycles*1000/frequency
 
 
+def measurement_duration(frequency, runtime):
+    if runtime['policy'] == 'fixed_cycles':
+        cycles = runtime['cycles']
+        if type(cycles) is not int or cycles < 1:
+            raise ValueError('Select a positive integer number of complete drive cycles.')
+        return cycles * 1000 / frequency
+    if runtime['policy'] == 'fixed_duration':
+        return runtime['maximum_ps']
+    return duration_for_cycles(frequency, runtime['initial_minimum_cycles'], runtime['initial_minimum_ps'])[1]
+
+
 def measurement_input(source,c,temperature,frequency,strain,seed,duration_ps=None,interaction_header=None,
                       units='real'):
     fs_per_time_unit, time_ps, pressure_to_mpa = _MEASUREMENT_UNITS[units]
@@ -199,10 +213,8 @@ def measurement_input(source,c,temperature,frequency,strain,seed,duration_ps=Non
     if samples_per_cycle<=2*max(m['harmonics']):raise ValueError('Acquisition cannot resolve the requested harmonics.')
     ratio=m['logging_fs']/dt
     if not math.isclose(ratio,round(ratio),abs_tol=1e-9):raise ValueError('Logging must be an integral number of MD steps.')
-    rt=m['runtime']
     if duration_ps is None:
-        if rt['policy']=='fixed_duration':duration_ps=rt['maximum_ps']
-        else:_,duration_ps=duration_for_cycles(f,rt['initial_minimum_cycles'],rt['initial_minimum_ps'])
+        duration_ps=measurement_duration(f,m['runtime'])
     steps=_steps(duration_ps,dt)
     if steps%round(steps_per_cycle):raise ValueError('Production must contain complete cycles.')
     lines = header(source, c) if interaction_header is None else list(interaction_header)
@@ -259,6 +271,9 @@ def write_external_measurement(prepared, interaction_input, c, temperature, freq
     metadata = dict(mode='axial_fixed', lammps_units=units, temperature_K=temperature, frequency_GHz=frequency,
                     strain_amplitude=strain, velocity_seed=seed, logging_fs=c['measurement']['logging_fs'],
                     timestep_fs=dt, source=str(prepared.resolve()), source_sha256=sha(prepared),
+                    polymer=c['polymer']['name'], repeat_units=c['polymer']['repeat_units'],
+                    chains=c['polymer']['chains'], forcefield=c['forcefield'],
+                    duration_ps=measurement_duration(frequency,c['measurement']['runtime']),
                     interaction_input=str(interaction_input.resolve()), interaction_input_sha256=sha(interaction_input),
                     input_sha256=sha(target), stress_operator=c['measurement']['stress_operator'],
                     physical_equilibrium_established=False, physical_linearity_established=False)
@@ -286,56 +301,122 @@ def continuation_input(previous_manifest,checkpoint,c,additional_ps):
     return output
 
 
-def write_plan(c,workdir):
+def _pinned_preparation_source(hot, target, initial_sha):
+    hot_receipt=json.loads((hot/'execution.json').read_text())
+    target_receipt=json.loads((target/'execution.json').read_text())
+    if (any(r.get('status')!='numerically_completed' for r in (hot_receipt,target_receipt))
+            or (hot_receipt.get('consumed_source') or {}).get('sha256')!=initial_sha
+            or (target_receipt.get('consumed_source') or {}).get('sha256')!=hot_receipt.get('output_sha256')):
+        raise ValueError('Reused preparation is missing successful source-matched execution receipts: '+str(target))
+    source_sha=sha(target/'prepared.data')
+    if target_receipt.get('output_sha256')!=source_sha:
+        raise ValueError('Reused preparation endpoint changed since execution: '+str(target))
+    return source_sha
+
+
+def write_plan(c,workdir,*,stage=None,cycles=None,strain=None,screen_frequencies=None,
+               reuse_preparation=None,structures=None):
+    c=deepcopy(c)
+    m=c['measurement']
+    qualification=m.get('qualification')
+    stage=stage or ('runtime_screen' if qualification else 'production')
+    if stage not in ('runtime_screen','amplitude_screen','production'):
+        raise ValueError('Unknown measurement planning stage.')
+    if screen_frequencies is not None and stage == 'production':
+        raise ValueError('Screen frequencies apply to runtime and amplitude screens. Set the production grid in the study.')
+    if stage != 'production':
+        m['frequencies_GHz'] = screen_frequencies or (qualification or {}).get('reference_frequencies_GHz',[25.])
+    if stage == 'runtime_screen':
+        m['strain_amplitudes'] = [(qualification or {}).get('runtime_amplitude',.01)]
+        if not qualification and cycles is None:
+            cycles=50
+    elif stage == 'amplitude_screen':
+        m['strain_amplitudes'] = m['amplitude_screen']
+    if strain is not None:
+        if stage != 'production':
+            raise ValueError('Select the working strain only for production.')
+        m['strain_amplitudes'] = [strain]
+    if cycles is not None:
+        m['runtime'].update(policy='fixed_cycles',cycles=cycles)
+    if not m['frequencies_GHz'] or any(not math.isfinite(f) or f<=0 for f in m['frequencies_GHz']):
+        raise ValueError('Screen and production frequencies must be positive and finite.')
+    m['planning_stage']=stage
     workdir=Path(workdir).resolve()
     if workdir.exists():raise FileExistsError('New plan directory required.')
-    workdir.mkdir(parents=True);cases=[];commands=[];execution_order=[]
+    structures=Path(structures).resolve() if structures else workdir.parent/'structures'
+    if reuse_preparation:
+        reuse_preparation=Path(reuse_preparation).resolve()
+        previous=json.loads((reuse_preparation/'study.json').read_text())
+        for section in ('polymer','forcefield','preparation','seed'):
+            if previous[section]!=c[section]:
+                raise ValueError(f'Reused preparation has different {section} settings.')
     p=c['polymer'];m=c['measurement'];seed=int(c['seed'])
+    packing_inputs={};pinned={}
     for packing in range(1,c['packings']+1):
-        builddir=workdir.parent/'structures'/f'packing_{packing:02d}'
+        builddir=structures/f'packing_{packing:02d}'
         initial=builddir/'initial.data'
         if not initial.exists():raise FileNotFoundError('Build this packing first: '+str(initial))
         build_manifest=json.loads((builddir/'build_manifest.json').read_text())
         if sha(initial)!=build_manifest['data_sha256']:raise ValueError('Initial typed data changed since its build manifest: '+str(initial))
-        hot=workdir/f'p{packing:02d}_hot';hot.mkdir()
-        (hot/'in.lammps').write_text('\n'.join(hot_input(initial,c,seed+packing*101))+'\n')
-        execution_order.append(dict(directory=str(hot),kind='hot_preparation',depends_on=[],expected_output='prepared.data',input_sha256=sha(hot/'in.lammps'),
-                                    source_path=str(initial.resolve()),source_sha256=build_manifest['data_sha256']))
-        commands.append(f'(cd {shlex.quote(str(hot))} && "${{LAMMPS_EXECUTABLE:-lmp}}" -in in.lammps)')
+        packing_inputs[packing]=(builddir,initial,build_manifest['data_sha256'])
+        if reuse_preparation:
+            hot=reuse_preparation/f'p{packing:02d}_hot'
+            for temperature in m['temperatures_K']:
+                target=reuse_preparation/f'p{packing:02d}_T{temperature:g}_preparation'
+                pinned[packing,temperature]=_pinned_preparation_source(hot,target,build_manifest['data_sha256'])
+    workdir.mkdir(parents=True);cases=[];commands=[];execution_order=[]
+    for packing,(builddir,initial,initial_sha) in packing_inputs.items():
+        hot=(reuse_preparation or workdir)/f'p{packing:02d}_hot'
+        if not reuse_preparation:
+            hot.mkdir()
+            (hot/'in.lammps').write_text('\n'.join(hot_input(initial,c,seed+packing*101))+'\n')
+            execution_order.append(dict(directory=str(hot),kind='hot_preparation',depends_on=[],expected_output='prepared.data',input_sha256=sha(hot/'in.lammps'),
+                                    source_path=str(initial.resolve()),source_sha256=initial_sha))
+            commands.append(f'(cd {shlex.quote(str(hot))} && "${{LAMMPS_EXECUTABLE:-lmp}}" -in in.lammps)')
         for temperature in m['temperatures_K']:
-            target=workdir/f'p{packing:02d}_T{temperature:g}_preparation';target.mkdir()
-            (target/'in.lammps').write_text('\n'.join(target_input(hot/'prepared.data',c,temperature))+'\n')
-            execution_order.append(dict(directory=str(target),kind='target_preparation',depends_on=[str(hot)],expected_output='prepared.data',input_sha256=sha(target/'in.lammps'),
-                                        source_path=str(hot/'prepared.data'),source_dependency=str(hot)))
+            target=(reuse_preparation or workdir)/f'p{packing:02d}_T{temperature:g}_preparation'
+            if reuse_preparation:
+                binding=dict(source_sha256=pinned[packing,temperature])
+                dependencies=[]
+            else:
+                target.mkdir()
+                (target/'in.lammps').write_text('\n'.join(target_input(hot/'prepared.data',c,temperature))+'\n')
+                execution_order.append(dict(directory=str(target),kind='target_preparation',depends_on=[str(hot)],expected_output='prepared.data',input_sha256=sha(target/'in.lammps'),
+                                            source_path=str(hot/'prepared.data'),source_dependency=str(hot)))
+                binding=dict(source_dependency=str(target))
+                dependencies=[str(target)]
             t0=0.;stages=[]
             for stage_name,ensemble,duration in [('ramp','NPT',c['preparation']['ramp_ps']),
                 ('density1','NPT',c['preparation']['NPT_stage_ps'][0]),('density2','NPT',c['preparation']['NPT_stage_ps'][1]),
                 ('hold','NVT',c['preparation']['NVT_hold_ps'])]:
                 stages.append(dict(stage=stage_name,ensemble=ensemble,start_ps=t0,stop_ps=t0+duration,
                                    fixed_temperature=(stage_name!='ramp'),target_temperature_K=temperature));t0+=duration
-            (target/'stages.json').write_text(json.dumps(stages,indent=2)+'\n')
-            commands.append(f'(cd {shlex.quote(str(target))} && "${{LAMMPS_EXECUTABLE:-lmp}}" -in in.lammps)')
+            if not reuse_preparation:
+                (target/'stages.json').write_text(json.dumps(stages,indent=2)+'\n')
+                commands.append(f'(cd {shlex.quote(str(target))} && "${{LAMMPS_EXECUTABLE:-lmp}}" -in in.lammps)')
             for frequency in m['frequencies_GHz']:
                 for amplitude in m['strain_amplitudes']:
                     folder=workdir/f'p{packing:02d}_T{temperature:g}_f{frequency:g}_a{amplitude:g}';folder.mkdir()
                     v_seed=seed+packing*1009+round(temperature*10)
                     lines=measurement_input(target/'prepared.data',c,temperature,frequency,amplitude,v_seed)
                     (folder/'in.lammps').write_text('\n'.join(lines)+'\n')
-                    rt=m['runtime'];duration=rt['maximum_ps'] if rt['policy']=='fixed_duration' else duration_for_cycles(frequency,rt['initial_minimum_cycles'],rt['initial_minimum_ps'])[1]
+                    rt=m['runtime'];duration=measurement_duration(frequency,rt)
                     record=dict(case_id=folder.name,polymer=p['name'],repeat_units=p['repeat_units'],chains=p['chains'],packing=packing,
                                 temperature_K=temperature,frequency_GHz=frequency,strain_amplitude=amplitude,velocity_seed=v_seed,
                                 preparation_age_ps=c['preparation']['hot_NPT_ps']+c['preparation']['hot_NVT_ps']+t0,source=str(target/'prepared.data'),mode='axial_fixed',
                                 source_build_manifest=str(builddir/'build_manifest.json'),start_step=0,stop_step=_steps(duration,m['timestep_fs']),
                                 duration_ps=duration,logging_fs=m['logging_fs'],timestep_fs=m['timestep_fs'],
-                                runtime_policy=rt['policy'],linearity_established=False,equilibrium_established=False)
-                    record['initial_packing_sha256']=json.loads((builddir/'build_manifest.json').read_text())['data_sha256']
+                                planned_drive_cycles=round(duration*frequency/1000),planning_stage=stage,
+                                runtime_policy=rt['policy'],forcefield=c['forcefield'],
+                                linearity_established=False,equilibrium_established=False)
+                    record['initial_packing_sha256']=initial_sha
                     record['independent_packing_id']=f'{p["name"]}:n{p["repeat_units"]}:c{p["chains"]}:p{packing:02d}'
                     (folder/'case.json').write_text(json.dumps(record,indent=2)+'\n');cases.append(record)
-                    execution_order.append(dict(directory=str(folder),kind='measurement',depends_on=[str(target)],expected_output='final.data',input_sha256=sha(folder/'in.lammps'),
-                                                source_path=str(target/'prepared.data'),source_dependency=str(target)))
+                    execution_order.append(dict(directory=str(folder),kind='measurement',depends_on=dependencies,expected_output='final.data',input_sha256=sha(folder/'in.lammps'),
+                                                source_path=str(target/'prepared.data'),**binding))
                     commands.append(f'(cd {shlex.quote(str(folder))} && "${{LAMMPS_EXECUTABLE:-lmp}}" -in in.lammps)')
     (workdir/'study.json').write_text(json.dumps(c,indent=2)+'\n')
     (workdir/'plan.json').write_text(json.dumps(dict(schema_version=1,generated_only=True,MD_executed=False,
-                                                   execution_order=execution_order,cases=cases),indent=2)+'\n')
+                                                   planning_stage=stage,execution_order=execution_order,cases=cases),indent=2)+'\n')
     (workdir/'run_serial.sh').write_text('#!/usr/bin/env bash\nset -euo pipefail\n# Run in an allocation; set LAMMPS_EXECUTABLE to an executable wrapper for srun/MPI.\n'+'\n'.join(commands)+'\n')
     return workdir/'plan.json'

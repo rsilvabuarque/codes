@@ -57,7 +57,7 @@ def test_external_measurement_preserves_physical_units(tmp_path, units, timestep
     assert f'wiggle ${{AMP}} {period} remap x units box' in deck
     assert f'variable V1 equal {clock}\n' in deck
     assert f'variable V15 equal -c_DP[3]*{pressure_factor}' in deck
-    assert 'run 1200000 start 0 stop 1200000' in deck
+    assert 'run 4000000 start 0 stop 4000000' in deck
     assert json.loads((case / 'case.json').read_text())['lammps_units'] == units
 
 

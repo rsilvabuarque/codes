@@ -23,7 +23,9 @@ def test_minimal_smiles_cli_produces_honest_defaults(tmp_path):
     output=tmp_path/'pvdf';main(['init','--smiles','[*:1]CC(F)(F)[*:2]','--output',str(output)])
     c=json.loads((output/'study.json').read_text())
     assert c['polymer']['repeat_units']==100 and c['polymer']['chains']==20
-    assert c['measurement']['candidate_amplitude']==.02
+    assert c['measurement']['candidate_amplitude']==.01
+    assert c['measurement']['qualification']['reference_frequencies_GHz']==[25.]
+    assert c['measurement']['runtime']['cycles']==50
     assert not c['measurement']['physical_linearity_established']
     assert c['measurement']['runtime']['precision_targets'] is None
 

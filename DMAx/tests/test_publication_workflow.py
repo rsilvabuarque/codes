@@ -12,6 +12,8 @@ from dmax2.publication.build import read_repeat,build_pvdf,validate_data,sha
 from dmax2.publication.protocol import study,measurement_input,continuation_input,duration_for_cycles,write_plan
 from dmax2.publication.analysis import analyze_trace,temporal_diagnostics,tensor_candidates,acoustic_candidates,aggregate_responses,conditional_wlf_temperature
 from dmax2.publication.execution import execute_plan,execute_parallel_plan
+from dmax2.publication.plots import plot_analysis
+from dmax2.publication.qualification import amplitude_summary
 from dmax2.publication.tts import fit_shifts
 
 
@@ -53,7 +55,7 @@ def test_fixed_lateral_measurement_and_phase_preserving_continuation():
     c=study('PVDF',packings=1);text='\n'.join(measurement_input(FIXTURES/'tiny_pvdf.data',c,300,25,.02,123))
     assert 'compute DP all pressure DT' in text and 'compute DV all pressure NULL virial' in text
     assert text.index('fix LOG')<text.index('fix DEF') and 'fix LOG all print 4' in text
-    assert 'run 1200000 start 0 stop 1200000' in text
+    assert 'run 4000000 start 0 stop 4000000' in text
     old=dict(stop_step=1200000,temperature_K=300,frequency_GHz=25,strain_amplitude=.02,velocity_seed=123,
              reference_lengths_A=dict(RX=40.,RY=41.,RZ=42.,RXY=0.))
     tail='\n'.join(continuation_input(old,'old.restart',c,400))
@@ -64,14 +66,40 @@ def test_fixed_lateral_measurement_and_phase_preserving_continuation():
 
 
 def test_plan_is_executable_dag_and_preserves_candidate_scope(tmp_path):
-    c=study('PVDF',repeats=3,chains=2,packings=1);c['measurement'].update(temperatures_K=[300],frequencies_GHz=[25])
+    c=study('PVDF',repeats=3,chains=2,packings=1);c['measurement'].update(temperatures_K=[300],frequencies_GHz=[10,25])
     p=tmp_path/'structures'/'packing_01';p.mkdir(parents=True)
     shutil.copy2(FIXTURES/'tiny_pvdf.data',p/'initial.data')
     (p/'build_manifest.json').write_text(json.dumps(dict(data_sha256=sha(p/'initial.data'))))
     value=json.loads(write_plan(c,tmp_path/'runs').read_text());jobs=value['execution_order']
     assert len(jobs)==3 and jobs[1]['depends_on']==[jobs[0]['directory']] and jobs[2]['depends_on']==[jobs[1]['directory']]
     assert value['cases'][0]['preparation_age_ps']==3350
-    assert value['cases'][0]['strain_amplitude']==.02 and not value['cases'][0]['linearity_established']
+    assert value['planning_stage']=='runtime_screen'
+    assert value['cases'][0]['strain_amplitude']==.01 and not value['cases'][0]['linearity_established']
+    assert value['cases'][0]['frequency_GHz']==25 and value['cases'][0]['planned_drive_cycles']==50
+    assert value['cases'][0]['duration_ps']==2000
+
+    # Fixture receipts exercise stage reuse without running MD.
+    source_sha=sha(p/'initial.data')
+    for job in jobs[:2]:
+        directory=Path(job['directory'])
+        shutil.copy2(p/'initial.data',directory/'prepared.data')
+        (directory/'execution.json').write_text(json.dumps(dict(status='numerically_completed',
+            output_sha256=sha(directory/'prepared.data'),consumed_source=dict(sha256=source_sha))))
+    screen=json.loads(write_plan(c,tmp_path/'screen',stage='amplitude_screen',cycles=15,reuse_preparation=tmp_path/'runs').read_text())
+    assert len(screen['execution_order'])==len(c['measurement']['amplitude_screen'])
+    assert all(j['kind']=='measurement' and j['source_sha256']==source_sha for j in screen['execution_order'])
+    assert all(case['duration_ps']==600 for case in screen['cases'])
+    production=json.loads(write_plan(c,tmp_path/'production',stage='production',cycles=20,strain=.015,
+                                     reuse_preparation=tmp_path/'runs').read_text())
+    assert [case['frequency_GHz'] for case in production['cases']]==[10,25]
+    assert [case['duration_ps'] for case in production['cases']]==[2000,800]
+    assert all(case['strain_amplitude']==.015 for case in production['cases'])
+
+    del c['measurement']['qualification']
+    c['measurement']['runtime'].update(policy='bounded_adaptive',initial_minimum_cycles=15,initial_minimum_ps=400.)
+    legacy=json.loads(write_plan(c,tmp_path/'legacy').read_text())
+    assert legacy['planning_stage']=='production'
+    assert [case['duration_ps'] for case in legacy['cases']]==[1500,600]
 
 
 def synthetic_trace(path,cycles=40,amplitude=.01,phase=.31,noise=0.):
@@ -93,6 +121,32 @@ def test_measured_strain_phase_harmonics_and_cumulative_tables(tmp_path):
     assert not fit['physical_linearity_established']
     t=fit['isotropic_equivalent_candidates'];assert t['G']['real']==pytest.approx(300)
     assert len(pd.read_csv(tmp_path/'analysis'/'cumulative_cycles.csv'))==40
+
+
+def test_runtime_diagnostic_cost_and_amplitude_screen_ranking(tmp_path):
+    source=tmp_path/'trace.dat'
+    (tmp_path/'driver.log').write_text('Loop time of 120 on 16 procs for 3200000 steps with 40 atoms\n')
+    (tmp_path/'execution.json').write_text(json.dumps(dict(status='numerically_completed',elapsed_seconds=131)))
+    meta=dict(polymer='PVDF',repeat_units=3,chains=2,temperature_K=300,frequency_GHz=25,
+              source='synthetic_prepared.data',velocity_seed=1,timestep_fs=.5,duration_ps=1600)
+    paths=[]
+    for strain in (.01,.02):
+        synthetic_trace(source,amplitude=strain,noise=10.)
+        output=tmp_path/f'analysis_{strain:g}'
+        value=analyze_trace(source,25,output,metadata=dict(meta,strain_amplitude=strain))
+        paths.append(output/'response.json')
+    cost=value['runtime_cost']
+    assert cost['mpi_ranks']==16 and cost['atoms']==40 and cost['launcher_elapsed_s']==131
+    diagnostics=pd.read_csv(output/'runtime_diagnostics.csv')
+    assert diagnostics.iloc[-1].projected_loop_wall_s==pytest.approx(120.)
+    assert np.isfinite(diagnostics.joint_relative_reach).all()
+    plot_analysis(output)
+    assert (output/'runtime_precision.pdf').stat().st_size>0
+    ranking=pd.read_csv(amplitude_summary(paths,tmp_path/'amplitude_summary'))
+    assert list(ranking.candidate_rank)==[1,2]
+    assert ranking.iloc[0].strain_amplitude==.02
+    with pytest.raises(ValueError,match='one response'):
+        amplitude_summary(paths+[paths[0]],tmp_path/'duplicate')
 
 
 def test_temporal_precision_does_not_hide_aging_or_implicit_tolerances():
