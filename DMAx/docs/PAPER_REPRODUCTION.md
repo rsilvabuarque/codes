@@ -22,19 +22,15 @@ receipts are retained. New independently built packings statistically reproduce
 a protocol; they do not recreate historical binary checkpoint bit patterns.
 Coordinates, LAMMPS/MPI build and floating-point ordering can change trajectories.
 
-The publication's 432-history paper grid was measured at **1% strain**, not the
-new 2% candidate. It used **2.4 ns** complete records with **400–2400 ps retained**,
-0.5 fs integration and 2 fs synchronous acquisition. To plan an archival-style
-measurement set explicitly set `measurement.strain_amplitudes` to `[0.01]`,
-`measurement.runtime.policy` to `"fixed_duration"` and
-`measurement.runtime.maximum_ps` to `2400` before `dmax plan`; analyze with
-`--start-ps 400`. Preserve each case's actual temperature/frequency, parameter
-cutoff, neighbor policy and finite preparation history from the accompanying
-table/manifests rather than substituting a universal new preset.
-
-No case is upgraded to 2% by changing its label. The independent amplitude
-controls at 300/400 K are a distinct finite-amplitude study. A 15-cycle control
-does not automatically satisfy a long-record temporal precision criterion.
+The 432-history paper grid was measured at **1% strain**, using **2.4 ns**
+complete records with **400–2400 ps retained**, 0.5 fs integration and 2 fs
+synchronous acquisition. Select `dmax init --paper-grid` to generate an
+archival-style study before `build` and `plan`. Analyze it with
+`--start-ps 400`. Preserve each case’s actual temperature, frequency,
+interaction settings and finite preparation history from the source tables
+and manifests. The amplitude controls at 300/400 K are a distinct
+finite-amplitude study. Their 15-cycle analysis window can be assessed using
+the temporal precision diagnostics.
 
 ## Scientific acceptance
 
