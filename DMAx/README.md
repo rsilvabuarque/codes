@@ -56,13 +56,14 @@ It records all geometry seeds, force-field asset hashes, RDKit/Packmol details
 and the initial-data checksum. Starting coordinates can overlap and require
 the complete preparation protocol before measurement.
 
-For other chemistries, provide a two-attachment repeat and
-`--parameterized-data polymer.data --packings 1 --chains ACTUAL_COUNT`.
-The supported import contract is an orthogonal periodic, full-style LAMMPS file
-with harmonic bond/angle, OPLS dihedral and diagonal LJ coefficients, no impropers,
-and neutral connected chains. You remain responsible for correct chemistry and
-validated parameters. A supplied coordinate file is one packing, regardless of
-how many velocity seeds are drawn. General automatic OPLS typing is not implemented.
+The workflow can also import a pre-parameterized LAMMPS file, delegate polymer
+packing to an external Polymer Structure Predictor (PSP) environment, or
+parameterize reviewed BGF, MOL2, PDB, CIF, POSCAR, MOL and SDF coordinates with
+Foyer XML. A supplied coordinate file is one packing, regardless of how many
+velocity seeds are drawn. A compatible external force-field header can be used
+to generate the measurement input from an externally prepared cell. See
+[external structures and interaction models](docs/PARAMETERS.md#external-structures-and-interaction-models)
+for requirements and commands.
 
 ## Build, prepare and measure
 

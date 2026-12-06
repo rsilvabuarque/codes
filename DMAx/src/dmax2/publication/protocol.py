@@ -15,16 +15,26 @@ import shlex
 from .build import SMILES, data_sections, read_repeat, sha
 
 
-def study(polymer=None,smiles=None,monomer_file=None,repeats=None,chains=None,packings=3,seed=20261113):
-    repeat=read_repeat(smiles,monomer_file,polymer)
+# LAMMPS units: time fs and pressure atm (real), time ps and pressure bar (metal).
+_MEASUREMENT_UNITS = {'real': (1., 'time/1000', '0.101325'), 'metal': (1000., 'time', '0.1')}
+
+
+def study(polymer=None,smiles=None,monomer_file=None,repeats=None,chains=None,packings=3,seed=20261113,
+          parameterized_data=None):
+    external_unknown = parameterized_data and polymer in (None, 'custom') and not (smiles or monomer_file)
+    repeat = (dict(polymer='custom', repeat_smiles=None) if external_unknown
+              else read_repeat(smiles,monomer_file,polymer))
     name=repeat['polymer']
     defaults={'PVDF':(100,20,450.,10.,.65),'PDMS':(30,40,400.,11.,.1)}
     nominal,nchains,hot,cutoff,rho=defaults.get(name,(20,20,450.,10.,.1))
-    actual_repeats=nominal if repeats is None else int(repeats)
+    actual_repeats=(None if external_unknown else nominal) if repeats is None else int(repeats)
     actual_chains=nchains if chains is None else int(chains)
-    if min(actual_repeats,actual_chains,int(packings),int(seed))<1:raise ValueError('Positive architecture, packing count and seed required.')
-    return dict(schema_version=1,polymer=dict(name=name,repeat_smiles=repeat['repeat_smiles'],
-        repeat_units=actual_repeats,chains=actual_chains,initial_density_g_cm3=rho),
+    if min(actual_repeats if actual_repeats is not None else 1,actual_chains,int(packings),int(seed))<1:raise ValueError('Positive architecture, packing count and seed required.')
+    polymer_settings = dict(name=name, repeat_smiles=repeat['repeat_smiles'], repeat_units=actual_repeats,
+                            chains=actual_chains, initial_density_g_cm3=rho)
+    if parameterized_data:
+        polymer_settings['parameterized_data'] = str(Path(parameterized_data).resolve())
+    return dict(schema_version=1,polymer=polymer_settings,
         packings=int(packings),seed=int(seed),
         forcefield=dict(name='paper_OPLS_AA' if name in SMILES else 'explicit_user_parameterized_data',
                        cutoff_A=cutoff,pppm_accuracy=1e-5,special_bonds='lj/coul 0 0 0.5',mixing='geometric'),
@@ -55,6 +65,9 @@ def load_study(path):
     if c['polymer']['name'] in SMILES:
         read_repeat(c['polymer']['repeat_smiles'],polymer=c['polymer']['name'])
     for key in ['repeat_units','chains']:
+        if (key == 'repeat_units' and c['polymer'][key] is None
+                and c['polymer']['name'] == 'custom' and c['polymer'].get('parameterized_data')):
+            continue
         if not isinstance(c['polymer'][key],int) or c['polymer'][key]<1:raise ValueError('Positive integer architecture required.')
     if c['packings']<1:raise ValueError('Positive packing count required.')
     m=c['measurement'];p=c['preparation']
@@ -96,13 +109,18 @@ def _steps(ps,dt):
     return round(n)
 
 
+def _lammps_path(source):
+    if any(ch in str(source) for ch in '\n\r"$'):
+        raise ValueError('LAMMPS source paths cannot contain quotes, newlines or variable substitutions.')
+    return '"' + str(source) + '"'
+
+
 def header(source,c,read_restart=False):
     ff=c['forcefield'];dt=c['preparation']['timestep_fs']
-    if any(ch in str(source) for ch in '\n\r"$'):raise ValueError('LAMMPS source paths cannot contain quotes, newlines or variable substitutions.')
     return ['units real','atom_style full','boundary p p p',
         f'pair_style lj/cut/coul/long {ff["cutoff_A"]:g}','bond_style harmonic','angle_style harmonic',
         'dihedral_style opls','improper_style none',f'special_bonds {ff["special_bonds"]}',
-        f'pair_modify mix {ff["mixing"]}',('read_restart ' if read_restart else 'read_data ')+f'"{source}"',
+        f'pair_modify mix {ff["mixing"]}',('read_restart ' if read_restart else 'read_data ')+_lammps_path(source),
         f'kspace_style pppm {ff["pppm_accuracy"]:g}',f'timestep {dt:g}',
         'neighbor 2.0 multi','neigh_modify every 1 delay 0 check yes','comm_modify vel yes',
         'thermo 10000','thermo_style custom step time temp press density lx ly lz pxx pyy pzz pe ke etotal',
@@ -170,7 +188,9 @@ def duration_for_cycles(frequency,minimum_cycles=15,minimum_ps=400.):
     return cycles,cycles*1000/frequency
 
 
-def measurement_input(source,c,temperature,frequency,strain,seed,duration_ps=None):
+def measurement_input(source,c,temperature,frequency,strain,seed,duration_ps=None,interaction_header=None,
+                      units='real'):
+    fs_per_time_unit, time_ps, pressure_to_mpa = _MEASUREMENT_UNITS[units]
     m=c['measurement'];dt=m['timestep_fs'];f=float(frequency)
     if not 0<strain<1 or f<=0:raise ValueError('Positive frequency and0<engineering strain<1 required.')
     period=1e6/f;steps_per_cycle=period/dt;samples_per_cycle=period/m['logging_fs']
@@ -185,15 +205,16 @@ def measurement_input(source,c,temperature,frequency,strain,seed,duration_ps=Non
         else:_,duration_ps=duration_for_cycles(f,rt['initial_minimum_cycles'],rt['initial_minimum_ps'])
     steps=_steps(duration_ps,dt)
     if steps%round(steps_per_cycle):raise ValueError('Production must contain complete cycles.')
-    lines=header(source,c)+['reset_timestep 0',f'velocity all create {temperature:g} {seed} mom yes rot yes dist gaussian',
-        f'fix TH all nvt temp {temperature:g} {temperature:g} {m["thermostat_damping_fs"]:g} tchain {m["thermostat_chain"]}',
+    lines = header(source, c) if interaction_header is None else list(interaction_header)
+    lines += ['reset_timestep 0',f'velocity all create {temperature:g} {seed} mom yes rot yes dist gaussian',
+        f'fix TH all nvt temp {temperature:g} {temperature:g} {m["thermostat_damping_fs"]/fs_per_time_unit:g} tchain {m["thermostat_chain"]}',
         'variable RX equal $(lx:%.17g)','variable RY equal $(ly:%.17g)','variable RZ equal $(lz:%.17g)',
         'variable RXY equal $(xy:%.17g)','compute DT all temp','compute DP all pressure DT',
         'compute DV all pressure NULL virial','thermo_modify temp DT press DP']
     names=['step','t_ps','eps_x','eps_y','eps_z','volume_A3','density_g_cm3','temperature_K','pe','ke','thermostat_energy',
            'tot_xx','vir_xx','tot_yy','vir_yy','tot_zz','vir_zz','tot_xy','vir_xy','eps_xy']
-    expressions=['step','time/1000','(lx-v_RX)/v_RX','(ly-v_RY)/v_RY','(lz-v_RZ)/v_RZ','vol','density','c_DT','pe','ke','f_TH']
-    for index in (1,2,3,4):expressions += [f'-c_DP[{index}]*0.101325',f'-c_DV[{index}]*0.101325']
+    expressions=['step',time_ps,'(lx-v_RX)/v_RX','(ly-v_RY)/v_RY','(lz-v_RZ)/v_RZ','vol','density','c_DT','pe','ke','f_TH']
+    for index in (1,2,3,4):expressions += [f'-c_DP[{index}]*{pressure_to_mpa}',f'-c_DV[{index}]*{pressure_to_mpa}']
     expressions += ['(xy-v_RXY)/v_RY']
     for i,e in enumerate(expressions):lines.append(f'variable V{i} equal {e}')
     values=' '.join('${V'+str(i)+'}' for i in range(len(expressions)))
@@ -201,10 +222,48 @@ def measurement_input(source,c,temperature,frequency,strain,seed,duration_ps=Non
     lines += [f'fix LOG all print {round(ratio)} "{values}" file trace.dat screen no title "'+ ' '.join(names)+'"',
         'print "RX_A RY_A RZ_A RXY_A" file reference_state.dat screen no',
         'print "$(v_RX:%.17g) $(v_RY:%.17g) $(v_RZ:%.17g) $(v_RXY:%.17g)" append reference_state.dat screen no',
-        f'variable AMP equal {strain:.17g}*v_RZ',f'fix DEF all deform 1 z wiggle ${{AMP}} {period:.17g} remap x units box',
+        f'variable AMP equal {strain:.17g}*v_RZ',f'fix DEF all deform 1 z wiggle ${{AMP}} {period/fs_per_time_unit:.17g} remap x units box',
         'restart 200000 checkpoint.*.restart',f'run {steps} start 0 stop {steps}',
         'write_data final.data','write_restart final.restart']
     return lines
+
+
+def write_external_measurement(prepared, interaction_input, c, temperature, frequency, strain, seed, output):
+    """Generate the fixed-lateral NEMD and trace writer for a prepared external system."""
+    prepared, interaction_input, output = map(Path, (prepared, interaction_input, output))
+    if not prepared.is_file():
+        raise FileNotFoundError(prepared)
+    if not math.isfinite(temperature) or temperature <= 0 or not 1 <= seed <= 900000000:
+        raise ValueError('Positive finite temperature and a LAMMPS random seed in 1–900000000 are required.')
+    header_text = interaction_input.read_text()
+    commands = [line.split('#', 1)[0].split() for line in header_text.splitlines()]
+    read_data = ['read_data', '@PREPARED_DATA@']
+    units_lines = [fields[1:] for fields in commands if fields and fields[0] == 'units']
+    if (units_lines not in ([['real']], [['metal']]) or commands.count(['boundary', 'p', 'p', 'p']) != 1
+            or commands.count(read_data) != 1 or header_text.count('@PREPARED_DATA@') != 1):
+        raise ValueError('Supply units real or units metal, boundary p p p and one read_data @PREPARED_DATA@ command.')
+    units = units_lines[0][0]
+    if any(fields and fields[0] in {'run', 'rerun', 'minimize', 'reset_timestep', 'timestep', 'fix', 'unfix'}
+           for fields in commands):
+        raise ValueError('The interaction header initializes the prepared state only. DMAx writes the NEMD dynamics.')
+    dt = c['measurement']['timestep_fs']
+    initial = header_text.replace('@PREPARED_DATA@', _lammps_path(prepared.resolve())).splitlines()
+    fs_per_time_unit = _MEASUREMENT_UNITS[units][0]
+    initial.extend([f'timestep {dt/fs_per_time_unit:g}', 'thermo 10000',
+                    'thermo_style custom step time temp press density lx ly lz pxx pyy pzz pe ke etotal',
+                    'thermo_modify format float %.16g flush yes'])
+    lines = measurement_input(prepared, c, temperature, frequency, strain, seed, interaction_header=initial, units=units)
+    output.mkdir(parents=True, exist_ok=False)
+    target = output / 'in.lammps'
+    target.write_text('\n'.join(lines) + '\n')
+    metadata = dict(mode='axial_fixed', lammps_units=units, temperature_K=temperature, frequency_GHz=frequency,
+                    strain_amplitude=strain, velocity_seed=seed, logging_fs=c['measurement']['logging_fs'],
+                    timestep_fs=dt, source=str(prepared.resolve()), source_sha256=sha(prepared),
+                    interaction_input=str(interaction_input.resolve()), interaction_input_sha256=sha(interaction_input),
+                    input_sha256=sha(target), stress_operator=c['measurement']['stress_operator'],
+                    physical_equilibrium_established=False, physical_linearity_established=False)
+    (output / 'case.json').write_text(json.dumps(metadata, indent=2) + '\n')
+    return target
 
 
 def continuation_input(previous_manifest,checkpoint,c,additional_ps):

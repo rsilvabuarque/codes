@@ -206,7 +206,7 @@ def aggregate_responses(paths,output):
     frame=pd.DataFrame(rows);keys=['polymer','repeat_units','chains','temperature_K','frequency_GHz','strain_amplitude','operator']
     if frame.duplicated(keys+['packing']).any():raise ValueError('Repeated velocities/analyses of one packing are not independent packing replicas.')
     summaries=[]
-    for key,g in frame.groupby(keys):
+    for key,g in frame.groupby(keys, dropna=False):
         if g.initial_packing_sha256.nunique()!=len(g):
             raise ValueError('Different velocity seeds or labels on one initial packing are not independent packing replicas.')
         row=dict(zip(keys,key));row['independent_packings']=len(g)

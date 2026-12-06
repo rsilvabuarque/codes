@@ -7,7 +7,7 @@ from pathlib import Path
 import sys
 
 from .build import build_packing,read_repeat,sha,validate_data
-from .protocol import study,load_study,write_plan,continuation_input,paper_grid_study
+from .protocol import study,load_study,write_plan,continuation_input,paper_grid_study,write_external_measurement
 from .analysis import analyze_trace,aggregate_responses,conditional_wlf_temperature
 
 
@@ -23,11 +23,41 @@ def main(argv=None):
     sub=parser.add_subparsers(dest='command',required=True)
     init=sub.add_parser('init',help='Create a supported-chemistry or explicit-data study from minimal polymer input.')
     init.add_argument('--polymer',choices=['PVDF','PDMS','custom']);init.add_argument('--smiles');init.add_argument('--monomer-file')
-    init.add_argument('--repeats',type=int);init.add_argument('--chains',type=int);init.add_argument('--packings',type=int,default=3)
+    init.add_argument('--repeats',type=int);init.add_argument('--chains',type=int);init.add_argument('--packings',type=int)
     init.add_argument('--seed',type=int,default=20261113);init.add_argument('--output',type=Path,required=True)
     init.add_argument('--parameterized-data',type=Path);init.add_argument('--temperatures',type=float,nargs='+');init.add_argument('--frequencies',type=float,nargs='+')
-    init.add_argument('--paper-grid',action='store_true',help='Explicit archival-style 1%,2.4ns grid; new statistical realizations, not historical checkpoint reconstruction.')
+    init.add_argument('--forcefield-settings', type=Path, help='Compatible real-unit force-field settings JSON for imported LAMMPS data.')
+    init.add_argument('--paper-grid',action='store_true',help='Explicit archival-style 1%%, 2.4 ns grid; new statistical realizations, not historical checkpoint reconstruction.')
     init.add_argument('--architecture',choices=['short','intermediate','long'],default='intermediate',help='Architecture for --paper-grid only; otherwise use --repeats/--chains.')
+    psp = sub.add_parser('build-psp', help='Run a separately installed PSP amorphous builder.')
+    psp.add_argument('--python', required=True, help='Python executable in the PSP environment.')
+    psp.add_argument('--smiles', required=True)
+    psp.add_argument('--repeats', type=int, required=True)
+    psp.add_argument('--chains', type=int, required=True)
+    psp.add_argument('--density', type=float, required=True, help='Target density in g/cm³.')
+    psp.add_argument('--conformers', type=int, default=1)
+    psp.add_argument('--cyclic', action='store_true')
+    psp.add_argument('--box', type=float, nargs=6, metavar=('XLO', 'XHI', 'YLO', 'YHI', 'ZLO', 'ZHI'))
+    psp.add_argument('--forcefield', choices=('none', 'oplsaa', 'gaff2'), default='none')
+    psp.add_argument('--neutralize', action='store_true', help='Request the PSP backend’s explicit OPLS-AA charge neutralization.')
+    psp.add_argument('--output', type=Path, required=True)
+    parameterize = sub.add_parser('parameterize', help='Apply Foyer XML to a reviewed coordinate graph.')
+    parameterize.add_argument('coordinates', type=Path)
+    parameterize.add_argument('--format', choices=('bgf', 'mol2', 'pdb', 'cif', 'poscar', 'mol', 'sdf'))
+    parameterize.add_argument('--bonds', type=Path, help='Reviewed JSON bond list using 1-based file indices.')
+    parameterize.add_argument('--box', type=float, nargs=3, metavar=('LX', 'LY', 'LZ'))
+    parameterize.add_argument('--foyer-xml', type=Path, required=True)
+    parameterize.add_argument('--output', type=Path, required=True)
+    external = sub.add_parser('write-external-measurement',
+                              help='Write fixed-lateral NEMD using a prepared cell and a user force-field header.')
+    external.add_argument('study', type=Path, help='Study settings for timestep, logging, thermostat and duration.')
+    external.add_argument('--prepared-data', type=Path, required=True)
+    external.add_argument('--interaction-input', type=Path, required=True)
+    external.add_argument('--temperature', type=float, required=True)
+    external.add_argument('--frequency', type=float, required=True)
+    external.add_argument('--strain', type=float, required=True)
+    external.add_argument('--velocity-seed', type=int, required=True)
+    external.add_argument('--output', type=Path, required=True)
     build=sub.add_parser('build',help='Generate independent starting packings, not equilibrated structures.')
     build.add_argument('study',type=Path);build.add_argument('--packing',type=int);build.add_argument('--packmol',default='packmol')
     plan=sub.add_parser('plan',help='Write hot/target conditioning and mechanical LAMMPS inputs without execution.')
@@ -72,20 +102,38 @@ def main(argv=None):
     args=parser.parse_args(argv)
     if args.command=='init':
         if args.paper_grid:
-            if args.smiles or args.monomer_file or args.repeats or args.chains or args.parameterized_data or args.temperatures or args.frequencies:
+            if args.smiles or args.monomer_file or args.repeats or args.chains or args.parameterized_data or args.forcefield_settings or args.temperatures or args.frequencies:
                 parser.error('--paper-grid uses the recorded supported architecture; use a regular init study for altered chemistry/counts.')
             c=paper_grid_study(args.polymer,args.architecture,args.seed)
-            c['packings']=args.packings
+            if args.packings is not None:c['packings']=args.packings
         else:
             if args.architecture!='intermediate':parser.error('--architecture selects a paper-grid preset; otherwise use --repeats and --chains.')
-            c=study(args.polymer,args.smiles,args.monomer_file,args.repeats,args.chains,args.packings,args.seed)
-        if args.parameterized_data:c['polymer']['parameterized_data']=str(args.parameterized_data.resolve())
+            packings = (1 if args.parameterized_data else 3) if args.packings is None else args.packings
+            if args.parameterized_data and (packings != 1 or args.chains is None):
+                parser.error('One external coordinate file is one packing. Specify its actual --chains and at most one packing.')
+            c=study(args.polymer,args.smiles,args.monomer_file,args.repeats,args.chains,packings,args.seed,args.parameterized_data)
+        if args.forcefield_settings:
+            if not args.parameterized_data:
+                parser.error('--forcefield-settings requires imported --parameterized-data.')
+            from .imports import compatible_forcefield_settings
+            c['forcefield'].update(compatible_forcefield_settings(args.forcefield_settings))
         if c['polymer']['name']=='custom' and not args.parameterized_data:
             parser.error('SMILES identifies chemistry, not OPLS parameters. Supply validated --parameterized-data for other polymers.')
         if args.temperatures:c['measurement']['temperatures_K']=args.temperatures
         if args.frequencies:c['measurement']['frequencies_GHz']=args.frequencies
         if args.output.exists():raise FileExistsError(args.output)
         args.output.mkdir(parents=True);p=args.output/'study.json';p.write_text(json.dumps(c,indent=2)+'\n');print(p)
+    elif args.command == 'build-psp':
+        from .imports import build_with_psp
+        print(build_with_psp(args.output, args.python, args.smiles, args.repeats, args.chains,
+                             args.density, args.conformers, args.cyclic, args.forcefield, args.box, args.neutralize))
+    elif args.command == 'parameterize':
+        from .imports import parameterize_coordinates
+        print(parameterize_coordinates(args.coordinates, args.foyer_xml, args.output,
+                                      args.format, args.bonds, args.box))
+    elif args.command == 'write-external-measurement':
+        print(write_external_measurement(args.prepared_data, args.interaction_input, load_study(args.study),
+                                         args.temperature, args.frequency, args.strain, args.velocity_seed, args.output))
     elif args.command=='build':
         c=load_study(args.study);packings=[args.packing] if args.packing else range(1,c['packings']+1)
         for packing in packings:

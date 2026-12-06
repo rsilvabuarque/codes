@@ -2,9 +2,8 @@
 
 The supported parameterizations are the PVDF and PDMS models used by the paper.
 SMILES identifies the repeat graph; it never supplies force-field parameters.
-Other linear polymers require imported, explicitly parameterized LAMMPS data;
-this package does not assign unsupported force fields from SMILES. Large builds
-belong in compute allocations.
+Other chemistries use reviewed parameterized data or an optional external
+provider. Large builds belong in compute allocations.
 """
 from __future__ import annotations
 
@@ -118,23 +117,48 @@ def data_sections(path):
     names=['Masses','Pair Coeffs','Bond Coeffs','Angle Coeffs','Dihedral Coeffs',
            'Atoms','Bonds','Angles','Dihedrals','Impropers','Velocities']
     result={n:[] for n in names};current=None;bounds={}
-    for raw in Path(path).read_text().splitlines():
-        line=raw.split('#',1)[0].strip();fields=line.split()
+    tilt=None;atom_style=None;unsupported_sections=[]
+    unsupported={'PairIJ Coeffs','Improper Coeffs','BondBond Coeffs','BondAngle Coeffs',
+                 'MiddleBondTorsion Coeffs','EndBondTorsion Coeffs','AngleTorsion Coeffs',
+                 'AngleAngleTorsion Coeffs','BondBond13 Coeffs','AngleAngle Coeffs'}
+    for raw in Path(path).read_text().splitlines()[1:]:
+        content, _, comment = raw.partition('#')
+        line=content.strip();fields=line.split()
+        if line=='Atoms' and comment.strip():
+            atom_style=comment.split()[0]
+        if len(fields)==6 and fields[3:]==['xy','xz','yz']:
+            tilt=list(map(float,fields[:3]))
+        if line in unsupported:
+            unsupported_sections.append(line)
         if len(fields)==4 and fields[2:] in (['xlo','xhi'],['ylo','yhi'],['zlo','zhi']):
             bounds[fields[2][0]]=tuple(map(float,fields[:2]))
         if line in result: current=line
         elif line and current:
             if re.match(r'^\d+\s',line): result[current].append(fields)
             else: current=None
-    result['bounds']=bounds;return result
+    result.update(bounds=bounds, tilt=tilt, atom_style=atom_style, unsupported_sections=unsupported_sections)
+    return result
 
 
 def validate_data(path,polymer=None,repeats=None,chains=None):
     """Check typed graph, connected molecules, per-chain charge and cap conventions."""
     d=data_sections(path);atoms=d['Atoms'];bonds=d['Bonds']
-    if not atoms or not bonds or not all(d[k] for k in ['Masses','Pair Coeffs','Bond Coeffs','Angle Coeffs','Dihedral Coeffs']):
-        raise ValueError('Typed full-style data with all physical coefficient sections is required.')
-    if d['Impropers']:raise ValueError('This publication writer supports the paper OPLS functional forms without impropers; supply a reviewed writer for other forms.')
+    if d['atom_style'] not in (None,'full') or not atoms or not bonds or any(len(atom) not in (7,10) for atom in atoms):
+        raise ValueError('Typed full-style data with explicit coordinates and bonds is required.')
+    if d['Impropers'] or d['unsupported_sections']:
+        raise ValueError('Pair-specific or additional bonded terms require a dedicated LAMMPS deck.')
+    if d['tilt'] is not None and any(x != 0 for x in d['tilt']):
+        raise ValueError('The compatible writer requires an orthorhombic periodic cell.')
+    forms = {'Masses': (2, 'Atoms', 2), 'Pair Coeffs': (3, 'Atoms', 2),
+             'Bond Coeffs': (3, 'Bonds', 1), 'Angle Coeffs': (3, 'Angles', 1),
+             'Dihedral Coeffs': (5, 'Dihedrals', 1)}
+    for section, (width, topology, type_column) in forms.items():
+        coefficients = d[section]
+        if any(len(row) != width or not all(math.isfinite(float(v)) for v in row[1:]) for row in coefficients):
+            raise ValueError(f'{section} does not match the compatible LJ/harmonic/OPLS functional forms.')
+        ids_in_section = {int(row[0]) for row in coefficients}
+        if not {int(row[type_column]) for row in d[topology]}.issubset(ids_in_section):
+            raise ValueError(f'{section} is missing parameters for the input topology.')
     ids=[int(a[0]) for a in atoms]
     if len(set(ids))!=len(ids): raise ValueError('Duplicate atom IDs.')
     by_id={int(a[0]):a for a in atoms};adj=defaultdict(set)
@@ -167,8 +191,8 @@ def validate_data(path,polymer=None,repeats=None,chains=None):
             if len(ends)!=2 or any(sum(int(by_id[j][2])==1 for j in adj[i])!=3 for i in ends):
                 raise ValueError('PDMS terminal trimethylsiloxy connectivity mismatch.')
     if chains is not None and len(molecule_ids)!=int(chains): raise ValueError('Wrong number of connected chains.')
-    if max(abs(q) for q in charges)>1e-6: raise ValueError('Nonneutral chain; parameterization requires explicit review.')
-    if set(d['bounds'])!={'x','y','z'} or any(hi<=lo for lo,hi in d['bounds'].values()): raise ValueError('Invalid orthorhombic periodic cell.')
+    if any(not math.isfinite(q) or abs(q)>1e-6 for q in charges): raise ValueError('Nonneutral chain; parameterization requires explicit review.')
+    if set(d['bounds'])!={'x','y','z'} or any(not math.isfinite(lo) or not math.isfinite(hi) or hi<=lo for lo,hi in d['bounds'].values()): raise ValueError('Invalid orthorhombic periodic cell.')
     return dict(atoms=len(atoms),bonds=len(bonds),angles=len(d['Angles']),dihedrals=len(d['Dihedrals']),
                 chains=len(molecule_ids),atoms_per_chain=counts,charge_per_chain_e=charges,
                 data_sha256=sha(path),physical_equilibrium_established=False)
@@ -252,7 +276,7 @@ def build_packing(config,output,packing=1,packmol='packmol'):
     if output.exists(): raise FileExistsError('A new build directory is required; previous attempts are evidence.')
     output.mkdir(parents=True)
     p=config['polymer'];seed=int(config.get('seed',20261113))+int(packing)*10007
-    material=p['name'];repeats=int(p['repeat_units']);chains=int(p['chains'])
+    material=p['name'];repeats=p['repeat_units'];chains=int(p['chains'])
     if p.get('parameterized_data'):
         if config['packings']!=1:
             raise ValueError('One supplied coordinate file is one packing; provide separate studies for genuinely independent parameterized coordinates.')
@@ -262,8 +286,7 @@ def build_packing(config,output,packing=1,packmol='packmol'):
     elif material=='PVDF': result=build_pvdf(output,repeats,chains,seed,p.get('initial_density_g_cm3',.65))
     elif material=='PDMS': result=build_pdms(output,repeats,chains,seed,p.get('initial_density_g_cm3',.1),packmol)
     else:
-        if not p.get('parameterized_data'): raise ValueError('Other chemistries require explicit parameterized_data; SMILES alone does not define OPLS parameters.')
-        shutil.copy2(p['parameterized_data'],output/'initial.data');result=validate_data(output/'initial.data',chains=chains)
+        raise ValueError('Other chemistries require explicit parameterized_data; SMILES alone does not define OPLS parameters.')
     result.update(packing=int(packing),independent_packing_seed=seed,
                   state='starting_packing_requires_soft_push_off_and_physical_conditioning',
                   entanglement_equilibrium_established=False,configuration=config)
