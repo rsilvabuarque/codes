@@ -103,6 +103,34 @@ def main(argv=None):
     tts=sub.add_parser('tts-diagnostics',help='Compare independent storage/loss and common horizontal shifts within native coverage.')
     tts.add_argument('summary',type=Path);tts.add_argument('--reference-temperature',type=float,required=True)
     tts.add_argument('--output',type=Path,required=True)
+    volume = sub.add_parser('specific-volume-plan', help='Write independent undriven NPT scan inputs centered on an estimated Tg.')
+    volume.add_argument('study', type=Path)
+    volume.add_argument('parents', type=Path, help='JSON inventory of prepared data files and temperatures by packing.')
+    volume.add_argument('output', type=Path)
+    volume.add_argument('--tg-k', type=float, required=True, help='Temperature at the center of the scan in kelvin.')
+    volume.add_argument('--below-k', type=float, default=100)
+    volume.add_argument('--above-k', type=float, default=100)
+    volume.add_argument('--spacing-k', type=float, default=25)
+    volume.add_argument('--conditioning-ps', type=float)
+    volume.add_argument('--sampling-ps', type=float)
+    volume.add_argument('--output-interval-ps', type=float)
+    volume.add_argument('--ramp-rate-k-per-ps', type=float, default=0.5)
+    volume.add_argument('--barostat-drag', type=float, default=1.0)
+    fit = sub.add_parser('relaxation-fit', help='Check support for a WLF or VFT fit to resolved native-frequency loss peaks.')
+    fit.add_argument('summary', type=Path)
+    fit.add_argument('--model', choices=('wlf', 'vft'), required=True)
+    fit.add_argument('--observable', required=True)
+    fit.add_argument('--time-convention', choices=('angular', 'cyclic'), required=True)
+    fit.add_argument('--reference-temperature-k', type=float, help='Optional WLF reference temperature within the fit range.')
+    fit.add_argument('--output', type=Path, required=True)
+    marker = sub.add_parser('relaxation-marker', help='Translate a target timescale using supplied experimental WLF or VFT parameters.')
+    marker.add_argument('--model', choices=('wlf', 'vft'), required=True)
+    marker.add_argument('--parameters', required=True, help='JSON object or file with the model parameters in kelvin and seconds.')
+    marker.add_argument('--observable', required=True)
+    marker.add_argument('--source', required=True, help='Citation or DOI for the experimental fit.')
+    marker.add_argument('--target-time-s', type=float, required=True)
+    marker.add_argument('--calibration-range-k', type=float, nargs=2, metavar=('MIN', 'MAX'))
+    marker.add_argument('--output', type=Path, required=True)
     plotting=sub.add_parser('plot',help='Plot already reduced harmonic and cumulative/temporal diagnostics.')
     plotting.add_argument('analysis',type=Path)
     plotting_summary=sub.add_parser('plot-summary',help='Plot independent-packing means and sample SD.')
@@ -213,6 +241,27 @@ def main(argv=None):
     elif args.command=='tts-diagnostics':
         from .tts import diagnostics
         print(diagnostics(args.summary,args.reference_temperature,args.output))
+    elif args.command == 'specific-volume-plan':
+        from .specific_volume import write_specific_volume_plan
+        print(write_specific_volume_plan(
+            load_study(args.study), args.parents, args.output, args.tg_k,
+            below_k=args.below_k, above_k=args.above_k, spacing_k=args.spacing_k,
+            conditioning_ps=args.conditioning_ps, sampling_ps=args.sampling_ps,
+            output_interval_ps=args.output_interval_ps, ramp_rate_k_per_ps=args.ramp_rate_k_per_ps,
+            barostat_drag=args.barostat_drag,
+        ))
+    elif args.command in ('relaxation-fit', 'relaxation-marker'):
+        from .relaxation import fit_relaxation, project_relaxation
+        if args.command == 'relaxation-fit':
+            report = fit_relaxation(args.summary, args.model, args.observable, args.time_convention,
+                                    args.reference_temperature_k)
+        else:
+            report = project_relaxation(args.model, args.target_time_s, _json_arg(args.parameters),
+                                        args.observable, args.source, args.calibration_range_k)
+        with args.output.open('x', encoding='utf-8') as report_stream:
+            json.dump(report, report_stream, indent=2, allow_nan=False)
+            report_stream.write('\n')
+        print(args.output)
     elif args.command=='plot':
         from .plots import plot_analysis
         print(plot_analysis(args.analysis))
