@@ -237,8 +237,9 @@ For a literature marker, supply the authors’ observable, source, and WLF
 parameters as above, or VFT parameters `tau0_s`, `B_K`, and `T0_K`. Convert the
 target time using the same convention as the input parameters and supply the
 reported temperature calibration interval with `--calibration-range-k` when
-available. The projection is conditional on those choices. The original
-`dmax wlf-marker` frequency-based interface remains available.
+available. The projection is conditional on those choices. The frequency-based
+`dmax wlf-marker` command defaults to the paper’s standard WLF constants,
+C1 = 17.44 and C2 = 51.6 K. Override them with `--c1` and `--c2`.
 
 ## Undriven specific-volume scan inputs
 
@@ -256,7 +257,8 @@ state if the target temperature differs. Set `--below-k`, `--above-k`, and
 estimate and 25 K increments. Use `--conditioning-ps` and `--sampling-ps` to
 select hold lengths. The study supplies the interaction settings. The Tg
 estimate centers the scan and is independent of any subsequent fit to the
-sampled specific volumes.
+sampled specific volumes. See [specific-volume scan inputs](docs/SPECIFIC_VOLUME.md)
+for the preparation, sampling, and provenance settings.
 
 ## Paper reproduction and compatibility
 

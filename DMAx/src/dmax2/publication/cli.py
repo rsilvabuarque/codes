@@ -93,8 +93,10 @@ def main(argv=None):
     extension.add_argument('--references',type=Path,required=True);extension.add_argument('--study',type=Path,required=True)
     extension.add_argument('--additional-ps',type=float,required=True);extension.add_argument('--output',type=Path,required=True)
     wlf=sub.add_parser('wlf-marker',help='Explicit experiment-anchored marker translation; not independent Tg prediction.')
-    for option in ['reference-temperature','reference-frequency','target-frequency','c1','c2']:
-        wlf.add_argument('--'+option,type=float,required=True)
+    for option in ('reference-temperature', 'reference-frequency', 'target-frequency'):
+        wlf.add_argument('--' + option, type=float, required=True)
+    wlf.add_argument('--c1', type=float, default=17.44, help='WLF coefficient C1 (default: 17.44).')
+    wlf.add_argument('--c2', type=float, default=51.6, help='WLF coefficient C2 in K (default: 51.6).')
     wlf.add_argument('--output',type=Path)
     reproduce=sub.add_parser('reproduce-data',help='Verify and export packaged paper source tables and their provenance.')
     reproduce.add_argument('--manifest',type=Path);reproduce.add_argument('--output',type=Path,required=True)
